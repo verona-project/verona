@@ -37,6 +37,7 @@
 
 (base:type request
   (product
+    (name (pointer u8))
     (root (pointer u8))
     (output (pointer u8))
     (kind (pointer u8))
@@ -701,6 +702,7 @@
                 (modules:append-bytes (& out) (data:view ending (cstring:strlen ending))))
               (m:storage (data:append (& out) 0))
               (request
+                (copy c (m:spelling c (field chosen name)))
                 (root-path c (field chosen paths) (copy c (m:spelling c (field chosen root))) 0)
                 (join c folder (data:bytes out))
                 (field chosen kind)

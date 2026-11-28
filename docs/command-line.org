@@ -173,6 +173,47 @@ information for this invocation and is not a manifest setting. =--feature NAME=
 is repeatable and its value must be nonempty. All other build settings are read
 from the manifest.
 
+** Install command
+
+#+begin_example
+verona install [--no-report] TARGET
+#+end_example
+
+=install= reads =verona.build= from the current directory and installs an
+already-built target. It does not rebuild it. All paths come from the
+environment. By default it prints the installed file mode and path, including
+both the library and generated header for native library targets. Executables
+are installed with mode =0755=; libraries and generated headers use =0644=.
+=--no-report= suppresses the success report. Options may precede or follow the
+target, and =--= ends option processing.
+
+| Variable | Required value | Use |
+|----------+----------------+-----|
+| =VERONA_BUILD_DIR= | absolute directory | Build output directory previously passed to =verona build=. |
+| =VERONA_BINARY_DIR= | absolute directory | Destination for executable targets. |
+| =VERONA_LIBRARY_DIR= | absolute directory | Destination root for native libraries, using =NAME[-VERSION]/= package directories. |
+| =VERONA_INCLUDE_DIR= | absolute directory | Destination for generated native headers. |
+| =DESTDIR= | optional absolute directory | Staging root prepended to each install destination. Empty or unset means direct installation. |
+
+An executable is installed as =VERONA_BINARY_DIR/TARGET=. Static and shared
+libraries are installed below =VERONA_LIBRARY_DIR/NAME[-VERSION]/= with their
+generated header below =VERONA_INCLUDE_DIR/=. Versioned library directories
+match the package artifact layout used by =VERONA_LIBRARY_DIR=. Installation
+does not copy package sources; manage =VERONA_SOURCE_DIR/NAME[-VERSION]/src=
+separately. No uninstall database is maintained.
+
+For example, this stages an executable without writing under =/usr/local=:
+
+#+begin_src sh
+VERONA_BUILD_DIR="$PWD/build" \
+VERONA_BINARY_DIR=/usr/local/bin \
+DESTDIR="$PWD/package-root" \
+verona install hello
+#+end_src
+
+Add =--no-report= before or after =TARGET= to suppress the default mode and
+path lines.
+
 Supported top-level manifest forms are =executable=, =static-library=, and
 =shared-library=.  Each takes a target name and must contain exactly one
 =root= option.  Supported target options are:

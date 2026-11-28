@@ -86,7 +86,7 @@ class CliTests(CompilerTestCase):
             self.assertIn("compile FILE", top.stdout)
             self.assertEqual(top.stderr, "")
         for command in ("read", "check", "eval", "emit-llvm", "optimization-report",
-                        "compile", "compile-report", "build"):
+                        "compile", "compile-report", "build", "install"):
             for flag in ("--help", "-h", "help"):
                 help_result = subprocess.run([str(self.compiler), command, flag],
                                              capture_output=True, text=True, timeout=10)

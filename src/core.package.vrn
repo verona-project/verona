@@ -139,5 +139,6 @@
   package-name
   library-name
   named
+  join-in
   cli-source-root-in
   cli-artifact-root-in)
