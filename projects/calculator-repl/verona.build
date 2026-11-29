@@ -2,7 +2,7 @@
   calculator
   (root calculator)
   (module-path "src")
-  (module-path "../libc/src")
-  (module-path "../base/src")
+  (library libc (link static))
+  (library base (link static))
   (target native)
   (optimize 0))

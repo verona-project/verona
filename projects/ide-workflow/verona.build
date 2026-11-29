@@ -1,14 +1,14 @@
-(executable workflow (root main) (module-path "src") (module-path "../base/src"))
+(executable workflow (root main) (module-path "src") (library base (link static)))
 
-(static-library workflow-library (root model) (module-path "src") (module-path "../base/src"))
+(static-library workflow-library (root model) (module-path "src") (library base (link static)))
 
 ;; Deliberate semantic failure, separate from the runnable target.
-(executable analysis-failure (root broken) (module-path "src") (module-path "../base/src"))
+(executable analysis-failure (root broken) (module-path "src") (library base (link static)))
 
 ;; Analysis succeeds; the native linker must reject this missing library.
 (executable
   link-failure
   (root main)
   (module-path "src")
-  (module-path "../base/src")
+  (library base (link static))
   (library "verona_missing_library_for_workflow_test"))

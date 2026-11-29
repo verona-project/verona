@@ -15,7 +15,7 @@ Place =verona.build= beside the source tree and select a declared target:
 (executable hello
   (root hello)
   (module-path "src")
-  (module-path "../base/src")
+  (library base (link static))
   (version "0.1.0")
   (optimize 2))
 #+end_src
@@ -152,7 +152,7 @@ paths remain absolute.  They may be repeated and preserve their order.
 
 #+begin_src lisp
 (module-path "src")
-(module-path "../base/src")
+(library base (link static))
 (library-path "../native/lib")
 (native-library "z" (link dynamic))
 (native-library "/opt/codec/lib/libcodec.a" (link static))
@@ -161,8 +161,10 @@ paths remain absolute.  They may be repeated and preserve their order.
 
 If no =module-path= is given, the manifest directory is the sole module-search
 directory.  Explicit module paths replace that default, so include the manifest
-directory explicitly when it is still needed.  =library= names are passed to
-the native link stage; =library-path= supplies their search locations.
+directory explicitly when it is still needed.  Verona package dependencies
+use =(library NAME (link static|dynamic))= and resolve sources and artifacts
+from the configured package roots.  Native libraries use =native-library=;
+=library-path= supplies search locations for native library names.
 =framework= is valid only when the selected target platform is Darwin.
 
 Verona packages use two independent, externally managed roots:
@@ -209,7 +211,7 @@ An executable with source under =src/= and an imported Base library:
 (executable greeting
   (root greeting)
   (module-path "src")
-  (module-path "../base/src")
+  (library base (link static))
   (features cli)
   (target native)
   (optimize 2))

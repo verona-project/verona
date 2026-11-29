@@ -15,6 +15,8 @@ SHLIB_EXT = @SHLIB_EXT@
 CSV_DIAGNOSTIC_PLUGIN = $(abs_top_builddir)/build/plugins/libverona-csv-diagnostic-format.$(SHLIB_EXT)
 CSV_DIAGNOSTIC_PLUGIN_INSTALLED = $(abs_top_builddir)/build/install/lib/libverona-csv-diagnostic-format.$(SHLIB_EXT)
 
+-include $(top_srcdir)/settings.mk
+
 # Preserve any caller-supplied paths while ensuring the configured LLVM shared
 # library is found by both the compiler and executables produced during tests.
 LIBRARY_PATH := $(VERONA_LLVM_LIBDIR)$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
@@ -28,7 +30,7 @@ verona_sources = $(shell find $(verona_srcdir)/src $(verona_srcdir)/projects/bas
 compiler_test_sources = $(shell find $(verona_srcdir)/tests $(verona_srcdir)/projects/testing/src -type f \( -name '*.vrn' -o -name '*.py' -o -name '*.json' \) -print)
 
 EXTRA_DIST = \
-	AGENTS.md flake.nix flake.lock license readme.md verona.build \
+	AGENTS.md flake.nix flake.lock license readme.md settings.mk verona.build \
 	docs assets src tests projects
 
 .PHONY: help build formatter project compiler-tests check test test-python test-verona csv-diagnostic-plugin install-csv-diagnostic-plugin

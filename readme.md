@@ -73,6 +73,15 @@ compiler as the seed for this checkout.
 tools. For a source release, pass the recorded seed artifact explicitly with
 `--with-seed`; configuration rejects a missing seed or a non-LLVM-23 toolchain.
 
+The Makefile includes `settings.mk`, which temporarily points both
+`VERONA_SOURCE_DIR` and `VERONA_LIBRARY_DIR` at the repository's `projects`
+directory for the package dependencies in the root `verona.build`. Override
+these variables in the environment when using a separately managed package
+layout. The compiler reads `VERONA_LIBRARY_DIR` when resolving package
+dependencies and when running `verona install`; Make does not use it as a build
+output directory. The package artifacts must already be installed under that
+root before building the compiler.
+
 ## Command line options
 
 ```text
@@ -209,7 +218,7 @@ can declare executables, static libraries, and shared libraries:
 (executable hello
   (root hello)
   (module-path "src")
-  (module-path "../base/src")
+  (library base (link static))
   (version "0.1.0")
   (target native)
   (optimize 2))

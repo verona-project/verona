@@ -2,8 +2,8 @@
   verona-csv-diagnostic-format
   (root csv-diagnostic-format)
   (module-path "src")
-  (module-path "../base/src")
-  (module-path "../foundation/src")
-  (module-path "../libc/src")
+  (library base (link static))
+  (library foundation (link static))
+  (library libc (link static))
   (target native)
   (optimize 0))

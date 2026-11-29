@@ -2,6 +2,6 @@
   dynamic-library
   (root dynamic-library)
   (module-path "src")
-  (module-path "../base/src")
+  (library base (link static))
   (target native)
   (optimize 0))

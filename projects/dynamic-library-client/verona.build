@@ -3,8 +3,7 @@
   dynamic-library-client
   (root dynamic-library-client)
   (module-path "src")
-  (module-path "../base/src")
-  (library-path "../../build/dynamic-library")
-  (library "dynamic-library")
+  (library base (link static))
+  (library dynamic-library (link dynamic))
   (target native)
   (optimize 0))

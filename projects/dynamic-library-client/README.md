@@ -24,5 +24,21 @@ On Linux, use `libdynamic-library.so` and `LD_LIBRARY_PATH` instead. The library
 and its generated header are written to `build/dynamic-library/`. The loader
 path applies only to the final test process; no installation is required.
 
-The Common Lisp compiler can also build each project's manifest using
-`verona build TARGET OUTPUT-DIRECTORY` from that project's directory.
+To build through the manifests, run the following from the repository root.
+The client manifest declares the shared library as a Verona package
+dependency, so set the package roots to the repository's project sources and
+build output:
+
+```sh
+repo_root="$PWD"
+export VERONA_SOURCE_DIR="$repo_root/projects"
+export VERONA_LIBRARY_DIR="$repo_root/build"
+mkdir -p "$VERONA_LIBRARY_DIR/dynamic-library"
+(cd projects/dynamic-library && ../../build/verona build dynamic-library ../../build/dynamic-library)
+(cd projects/dynamic-library-client && ../../build/verona build dynamic-library-client ../../build/dynamic-library-client)
+```
+
+The `dynamic-library` source package is found at
+`VERONA_SOURCE_DIR/dynamic-library/src`, and its shared artifact is found at
+`VERONA_LIBRARY_DIR/dynamic-library/`. These roots can point to other absolute
+directories when the project sources or build outputs are elsewhere.

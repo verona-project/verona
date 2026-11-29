@@ -2,7 +2,7 @@
   macro-expansion
   (root macro-expansion)
   (module-path "src")
-  (module-path "../base/src")
-  (module-path "../libc/src")
+  (library base (link static))
+  (library libc (link static))
   (target native)
   (optimize 0))
