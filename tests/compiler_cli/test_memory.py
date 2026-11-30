@@ -659,7 +659,10 @@ class MemoryTests(CompilerTestCase):
                 self.agrees(offset + self.program(f"(match {condition} (true 42) (false 0))"), 42)
 
     def test_pointer_dereference_loads_pointee(self):
-        self.agrees(self.program("(let ((value i64 42)) (%pointer-dereference (& value)))"), 42)
+        self.agrees(self.program("(let ((value i64 42)) (%pointer-dereference (%pointer-address value)))"), 42)
+
+    def test_pointer_address_primitive_takes_original_place(self):
+        self.agrees(self.program("(let ((value i64 40)) (do (store (%pointer-dereference (%pointer-address value)) 42) value))"), 42)
 
     def test_pointer_dereference_rejects_null_access(self):
         evaluated = self.run_core("eval", self.program("(%pointer-dereference (cast (pointer i64) nil))"))
