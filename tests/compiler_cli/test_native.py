@@ -74,10 +74,12 @@ class NativeTests(CompilerTestCase):
         built = subprocess.run(["clang", "-std=c11", "-O2", "-c", str(fixture), "-o", str(obj)],
                                capture_output=True, text=True, timeout=30)
         self.assertEqual(built.returncode, 0, built.stderr)
-        linker = self.root / "fixture linker"
-        linker.write_text(f"#!/bin/sh\nexec clang \"$@\" {shlex.quote(str(obj))}\n")
-        linker.chmod(0o755)
-        environment = dict(os.environ, VERONA_CORE_CLANG=str(linker))
+        archive = self.root / "libfixture.a"
+        archived = subprocess.run([os.environ.get("VERONA_AR", shutil.which("llvm-ar") or "ar"),
+                                   "rcs", str(archive), str(obj)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(archived.returncode, 0, archived.stderr)
+        link_options = ("-L", self.root, "-l", "fixture")
+        environment = dict(os.environ, VERONA_CORE_CLANG="/nonexistent/compiler")
         declarations = """
 (%type Record (product (value i32) (flag bool)))
 (%type Floats (product (x f32) (y f32)))
@@ -167,7 +169,8 @@ class NativeTests(CompilerTestCase):
                 self.assertEqual(checked.returncode, 0, checked.stderr)
                 for level in ("-O0", "-O2"):
                     binary = self.root / "external executable"
-                    compiled = self.run_core("compile-report", source, "-o", binary, level, env=environment)
+                    compiled = self.run_core("compile-report", source, "-o", binary, level,
+                                             *link_options, env=environment)
                     self.assertEqual(compiled.returncode, 0, compiled.stderr)
                     native = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
                     self.assertEqual(native.returncode, 0, native.stderr)
@@ -255,10 +258,10 @@ class NativeTests(CompilerTestCase):
                      "uint8_t *present(void) { return &byte; }\n")
         obj = self.root / "null pointer fixture.o"
         subprocess.run(["clang", "-c", str(c), "-o", str(obj)], check=True, capture_output=True)
-        wrapper = self.root / "link pointer fixture"
-        wrapper.write_text(f"#!{sys.executable}\nimport os,sys\n"
-                           f"os.execvp('clang', ['clang', *sys.argv[1:], {str(obj)!r}])\n")
-        wrapper.chmod(0o755)
+        archive = self.root / "libpointer-fixture.a"
+        archived = subprocess.run([os.environ.get("VERONA_AR", shutil.which("llvm-ar") or "ar"),
+                                   "rcs", str(archive), str(obj)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(archived.returncode, 0, archived.stderr)
         for declaration, condition in (
             ('(%external-function absent "absent" () (pointer u8))',
              "(== (absent) nil)"),
@@ -272,7 +275,8 @@ class NativeTests(CompilerTestCase):
                 with self.subTest(condition=condition, level=level):
                     binary = self.root / "null pointer executable"
                     result = self.run_core("compile-report", source, "-o", binary, level,
-                                           env=dict(os.environ, VERONA_CORE_CLANG=str(wrapper)))
+                                           "-L", self.root, "-l", "pointer-fixture",
+                                           env=dict(os.environ, VERONA_CORE_CLANG="/nonexistent/compiler"))
                     self.assertEqual(result.returncode, 0, result.stderr)
                     native = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
                     self.assertEqual(native.returncode, 0, native.stderr)
@@ -308,25 +312,9 @@ class NativeTests(CompilerTestCase):
         evaluated = self.run_core("eval", source, env=environment)
         self.assertEqual(evaluated.returncode, 0, evaluated.stderr)
         self.assertEqual(evaluated.stdout, "42\n")
-        linker = shutil.which("clang")
-        self.assertIsNotNone(linker)
-        log = self.root / "link.json"
-        wrapper = self.root / "link spy"
-        wrapper.write_text(
-            f"#!{sys.executable}\n"
-            "import json, pathlib, subprocess, sys\n"
-            f"pathlib.Path({str(log)!r}).write_text(json.dumps({{'args': sys.argv[1:], "
-            "'magic': pathlib.Path(sys.argv[1]).read_bytes()[:4].hex()}))\n"
-            f"sys.exit(subprocess.run([{linker!r}, *sys.argv[1:]]).returncode)\n")
-        wrapper.chmod(0o755)
-        environment["VERONA_CORE_CLANG"] = str(wrapper)
         binary = self.root / "from object"
         compiled = self.run_core("compile", source, "-o", binary, env=environment)
         self.assertEqual(compiled.returncode, 0, compiled.stderr)
-        record = json.loads(log.read_text())
-        self.assertEqual(record["args"][1:], ["-o", str(binary)])
-        self.assertIn(record["magic"], ("cffaedfe", "feedfacf", "7f454c46"))
-        self.assertFalse(Path(record["args"][0]).exists(), "temporary object was not removed")
         native = subprocess.run([str(binary)], capture_output=True, timeout=10)
         self.assertEqual(native.returncode, 42, native.stderr)
 
@@ -537,20 +525,15 @@ int main(void) {{
         wrapper = self.root / "failing tool"
         wrapper.write_text(f"#!{sys.executable}\nimport json,pathlib,sys\npathlib.Path({str(log)!r}).write_text(json.dumps(sys.argv[1:]))\nsys.exit(1)\n")
         wrapper.chmod(0o755)
-        for kind, key in (("static-library", "VERONA_CORE_AR"), ("shared-library", "VERONA_CORE_CLANG")):
-            artifact = self.root / "output.library"
-            result = self.run_core("compile", source, "--emit", kind, "-o", artifact, env=dict(os.environ, **{key: str(wrapper)}))
-            self.assertEqual(result.returncode, 2, result.stderr)
-            args = json.loads(log.read_text())
-            if kind == "static-library":
-                self.assertEqual(args[:2], ["rcs", str(artifact)])
-                temporary = args[2]
-            else:
-                self.assertEqual(args[0], "-dynamiclib" if sys.platform == "darwin" else "-shared")
-                temporary = args[1]
-            self.assertFalse(Path(temporary).exists())
-            self.assertFalse(artifact.exists())
-            self.assertFalse(artifact.with_suffix(".h").exists())
+        artifact = self.root / "output.library"
+        result = self.run_core("compile", source, "--emit", "static-library", "-o", artifact,
+                               env=dict(os.environ, VERONA_CORE_AR=str(wrapper)))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        args = json.loads(log.read_text())
+        self.assertEqual(args[:2], ["rcs", str(artifact)])
+        self.assertFalse(Path(args[2]).exists())
+        self.assertFalse(artifact.exists())
+        self.assertFalse(artifact.with_suffix(".h").exists())
 
     def test_native_library_linking(self):
         directory = self.root / "library directory with spaces"
@@ -563,44 +546,39 @@ int main(void) {{
         archive = directory / "libanswer.a"
         archived = subprocess.run([os.environ.get("VERONA_AR", shutil.which("llvm-ar") or "ar"), "rcs", str(archive), str(obj)], capture_output=True, text=True, timeout=30)
         self.assertEqual(archived.returncode, 0, archived.stderr)
+        shared = directory / ("libanswer.dylib" if sys.platform == "darwin" else "libanswer.so")
+        shared_flag = "-dynamiclib" if sys.platform == "darwin" else "-shared"
+        shared_build = subprocess.run(["clang", shared_flag, str(obj), "-o", str(shared)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(shared_build.returncode, 0, shared_build.stderr)
         program = '(%external-function answer "native_answer" () i64)(%function main () i64 (answer))'
-        for path_option, library_option, prefix in (("--library-path", "--native-library", ("dynamic",)),
-                                                   ("-L", "-l", ())):
-            binary = self.root / "linked executable"
-            result = self.run_core("compile-report", program, "-o", binary, path_option, directory,
-                                   library_option, *prefix, "answer")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            executed = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
-            self.assertEqual(executed.returncode, 0, executed.stderr)
-            self.assertEqual(executed.stdout, "i64:42\n")
+        cases = (("--library-path", "--native-library", "static"),
+                 ("--library-path", "--native-library", "dynamic"),
+                 ("-L", "-l", None))
+        for path_option, library_option, mode in cases:
+            with self.subTest(mode=mode or "legacy"):
+                binary = self.root / "linked executable"
+                prefix = () if mode is None else (mode,)
+                result = self.run_core("compile-report", program, "-o", binary, path_option, directory,
+                                       library_option, *prefix, "answer")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                executed = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
+                self.assertEqual(executed.returncode, 0, executed.stderr)
+                self.assertEqual(executed.stdout, "i64:42\n")
 
     def test_link_options_order_and_growth(self):
-        log = self.root / "arguments.json"
-        wrapper = self.root / "link argument recorder"
-        wrapper.write_text(f"#!{sys.executable}\nimport json, pathlib, sys\n"
-                           f"pathlib.Path({str(log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
-                           "sys.exit(1)\n")
-        wrapper.chmod(0o755)
-        environment = dict(os.environ, VERONA_CORE_CLANG=str(wrapper))
+        directory = self.root / "many libraries"
+        directory.mkdir()
+        ar = os.environ.get("VERONA_AR", shutil.which("llvm-ar") or "ar")
+        options = []
+        for index in range(80):
+            archive = directory / f"libextra{index}.a"
+            built = subprocess.run([ar, "rcs", str(archive)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            options.extend(("--native-library", "static", f"extra{index}"))
         binary = self.root / "output with spaces"
-        # Interleave classes; the reference groups paths, libraries, then frameworks.
-        options = ["--native-library", "dynamic", "first", "-L", "path one", "-l", "second", "--library-path", "path two"]
-        expected = ["-L", "path one", "-L", "path two", "-lfirst", "-lsecond"]
-        if sys.platform == "darwin":
-            options += ["--framework", "Core Foundation", "--framework", "Security"]
-            expected += ["-framework", "Core Foundation", "-framework", "Security"]
-        # Force several reallocations of both option and exec argument arrays.
-        libraries = [f"extra{index}" for index in range(80)]
-        options += [part for library in libraries for part in ("--native-library", "dynamic", library)]
-        library_end = 6
-        expected[library_end:library_end] = ["-l" + library for library in libraries]
-        result = self.run_core("compile", self.program("0"), *options, "-o", binary, env=environment)
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("native compilation failed", result.stderr)
-        args = json.loads(log.read_text())
-        self.assertEqual(args[1:], [*expected, "-o", str(binary)])
-        self.assertFalse(Path(args[0]).exists(), "temporary object survived linker failure")
-        self.assertFalse(binary.exists())
+        result = self.run_core("compile", self.program("0"), "-L", directory, *options, "-o", binary)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(binary.exists())
 
     def test_invalid_link_options(self):
         for mode in ("read", "check", "eval", "emit-llvm"):
@@ -621,26 +599,11 @@ int main(void) {{
             self.assertIn("frameworks are supported only on Darwin", result.stderr)
 
     def test_link_failure_cleans_up(self):
-        log = self.root / "failed.json"
-        wrapper = self.root / "failing linker"
-        wrapper.write_text(
-            f"#!{sys.executable}\n"
-            "import json, pathlib, sys\n"
-            f"pathlib.Path({str(log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
-            "sys.stderr.write('linker detail\\n' * 10000 + 'last line without newline')\n"
-            "sys.exit(1)\n")
-        wrapper.chmod(0o755)
-        environment = dict(os.environ, VERONA_CORE_CLANG=str(wrapper))
         binary = self.root / "failed output"
-        result = self.run_core("compile", self.program("0"), "-o", binary, env=environment)
+        source = '(%external-function absent "verona_missing_symbol_92" () i64)' + self.program("(absent)")
+        result = self.run_core("compile", source, "-o", binary)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stdout, "")
-        self.assertTrue(result.stderr.startswith(
-            f"error[native-link-failed]: native compilation failed during linking: {wrapper}\n"
-        ), result.stderr[:200])
-        self.assertEqual(result.stderr.count("linker detail\n"), 10000)
-        self.assertTrue(result.stderr.endswith("last line without newline\n"))
+        self.assertIn("undefined symbol", result.stderr)
+        self.assertIn("native-link-failed", result.stderr)
         self.assertFalse(binary.exists())
-        args = json.loads(log.read_text())
-        self.assertEqual(args[1:], ["-o", str(binary)])
-        self.assertFalse(Path(args[0]).exists(), "temporary object was not removed")

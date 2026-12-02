@@ -26,6 +26,7 @@
 (import core.inline :as inline)
 (import core.passes :as optimization)
 (import core.link :as link)
+(import core.lld :as lld)
 (import core.package :as package)
 (import core.header :as header)
 (import core.format :as format)
@@ -148,36 +149,37 @@
             (data:destroy (& stderr-data))
             result))))))
 
-; Run the linker or archiver with owned argv storage. Option strings are borrowed; generated
-; library flags live in MEMORY until the parent has waited for the child.
+; Archive with the configured ar. Native executable and shared-library links
+; call the embedded LLD driver with the same owned argv representation.
 (base:function native-tool
-  ((input (pointer u8))
+  ((c m:context)
+   (input (pointer u8))
    (output (pointer u8))
    (config link:options)
    (kind (pointer u8))
    (platform (pointer u8))) bool
   (let
-    ((configured
-       (pointer u8)
-       (process:getenv
-         (match (equal kind "static-library") (true "VERONA_CORE_AR") (false "VERONA_CORE_CLANG"))))
-     (fallback
-       (pointer u8)
-       (process:getenv
-         (match (equal kind "static-library") (true "VERONA_AR") (false "VERONA_LINKER"))))
+    ((configured (pointer u8) (process:getenv "VERONA_CORE_AR"))
+     (fallback (pointer u8) (process:getenv "VERONA_AR"))
      (tool
        (pointer u8)
        (match (base:is-null (cast (pointer void) configured))
-         (true
-           (match (base:is-null (cast (pointer void) fallback))
-             (true (match (equal kind "static-library") (true "ar") (false "clang")))
-             (false fallback)))
+         (true (match (base:is-null (cast (pointer void) fallback)) (true "ar") (false fallback)))
          (false configured)))
      (memory arena:arena (arena:create (system:create) 4096))
      (args link:strings-array (link:strings-new (system:create)))
      (status
        error:status
-       (link:artifact-arguments-for (& args) (& memory) tool input output config kind platform))
+       (link:artifact-arguments-for
+         (& args)
+         (& memory)
+         tool
+         input
+         output
+         config
+         kind
+         platform
+         (config:target-architecture c)))
      (result
        bool
        (match status
@@ -186,11 +188,28 @@
             (true
               (run-tool tool (tuple-get args 0) "native-archive-failed" "native archiving failed"))
             (false
-              (run-tool
-                tool
-                (tuple-get args 0)
-                "native-link-failed"
-                "native compilation failed during linking"))))
+              (let
+                ((driver
+                   (pointer u8)
+                   (match (equal platform "darwin") (true "ld64.lld") (false "ld.lld")))
+                 (arguments link:strings-array (deref (& args)))
+                 (status
+                   i32
+                   (lld:link
+                     driver
+                     (cast
+                       (pointer (pointer u8))
+                       (cast (pointer void) (pointer-offset (tuple-get arguments 0) 1)))))
+                 (success bool (== status 0)))
+                (match success
+                  (true true)
+                  (false
+                    (do
+                      (m:diagnostic
+                        "error"
+                        "native-link-failed"
+                        "native compilation failed during linking")
+                      false)))))))
          (_
            (do
              (m:diagnostic
@@ -255,8 +274,34 @@
           (llvm-error "llvm-object-emission-failed" "LLVM could not write the object file" message)
           2)))))
 
-; Emit an object to a private mkstemp file, invoke the native linker, and remove the file.
-; Borrow the LLVM session/machine and return zero on success or compiler-error status on failure.
+; Emit an object to a private mkstemp file, invoke embedded LLD, and remove the
+; object and any failed output before returning.
+(base:function link-emitted-object
+  ((c m:context)
+   (owner llvm:session)
+   (machine t:machine-ref)
+   (debug bool)
+   (input (pointer u8))
+   (output (pointer u8))
+   (links link:options)
+   (kind (pointer u8))) exit-code
+  (let ((message (pointer u8) nil) (status i32 (emit-object-file owner machine input (& message))))
+    (match status
+      (0
+        (do
+          (dispose-message message)
+          (match (native-tool c input output links kind (config:target-platform c))
+            (true
+              (match (debug-symbols debug output kind (config:target-platform c))
+                (true 0)
+                (false 2)))
+            (false (do (fs:unlink output) 2)))))
+      (_
+        (do
+          (llvm-error "llvm-object-emission-failed" "LLVM could not write the object file" message)
+          (fs:unlink output)
+          2)))))
+
 (base:function object-and-link
   ((c m:context)
    (owner llvm:session)
@@ -287,33 +332,17 @@
               (match closed
                 (0
                   (let
-                    ((message (pointer u8) nil)
-                     (status i32 (emit-object-file owner machine (data:bytes path) (& message)))
-                     (result
+                    ((result
                        exit-code
-                       (match status
-                         (0
-                           (do
-                             (dispose-message message)
-                             (match
-                               (native-tool
-                                 (data:bytes path)
-                                 output
-                                 links
-                                 kind
-                                 (config:target-platform c))
-                               (true
-                                 (match (debug-symbols debug output kind (config:target-platform c))
-                                   (true 0)
-                                   (false 2)))
-                               (false 2))))
-                         (_
-                           (do
-                             (llvm-error
-                               "llvm-object-emission-failed"
-                               "LLVM could not write the object file"
-                               message)
-                             2)))))
+                       (link-emitted-object
+                         c
+                         owner
+                         machine
+                         debug
+                         (data:bytes path)
+                         output
+                         links
+                         kind)))
                     (do (fs:unlink (data:bytes path)) result)))
                 (_
                   (do
@@ -1073,7 +1102,7 @@
             (> (cstring:strlen name) 0))
           (false false)
           (true
-            (match (link:add-option links (library) name)
+            (match (link:add-native-library links memory kind name)
               ((ok)
                (command-options
                  argv
