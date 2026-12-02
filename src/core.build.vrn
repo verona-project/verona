@@ -202,6 +202,25 @@
           links))
       unit)))
 
+(base:function add-native-link
+  ((c m:context) (out (pointer target)) (mode (pointer u8)) (text (pointer u8))) unit
+  (let ((v target (deref out)) (links link:options (field v links)))
+    (do
+      (m:storage (link:add-native-library (& links) (field c memory) mode text))
+      (store
+        (deref out)
+        (target
+          (field v name)
+          (field v kind)
+          (field v root)
+          (field v triple)
+          (field v optimization)
+          (field v version)
+          (field v features)
+          (field v paths)
+          links))
+      unit)))
+
 (base:function add-package
   ((out (pointer target)) (directory (pointer u8)) (name (pointer u8)) (kind (pointer u8))) unit
   (let ((v target (deref out)) (links link:options (field v links)))
@@ -341,7 +360,7 @@
           (base:not (field spec has-version))
           "native-library-does-not-accept-a-version"
           "native library does not accept a version")
-        (add-link out (library) (text c name-id))))))
+        (add-native-link c out (field spec kind) (text c name-id))))))
 
 (base:function unique ((c m:context) (option u64) (old u64)) unit
   (m:require c option (== old 0) "duplicate-build-option" "duplicate build option"))

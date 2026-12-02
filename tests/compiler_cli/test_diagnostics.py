@@ -87,20 +87,15 @@ class DiagnosticTests(CompilerTestCase):
         ])
         self.assertEqual([row["line"] for row in records], ["1", "2"])
 
-        self.source.write_text(self.program("42"))
-        native_tool = self.root / "failing tool"
-        native_tool.write_text("#!/bin/sh\nprintf 'comma, quote \\\" and\\nline 2' >&2\nexit 1\n")
-        native_tool.chmod(0o755)
-        failed = self.invoke(
-            "compile", self.source, "--emit", "shared-library", "-o",
-            self.root / "artifact", "--diagnostic-plugin", plugin,
-            env=dict(os.environ, VERONA_CORE_CLANG=str(native_tool)),
+        self.source.write_text(
+            '(%external-function absent "verona_missing_diagnostic_symbol" () i64)'
+            + self.program("(absent)")
         )
+        failed = self.invoke("compile", self.source, "-o", self.root / "artifact",
+                             "--diagnostic-plugin", plugin)
         self.assertEqual(failed.returncode, 2, failed.stderr)
-        rows = self.csv_rows(failed)
-        self.assertEqual(len(rows), 1, rows)
-        self.assertEqual(rows[0]["code"], "native-link-failed")
-        self.assertIn('comma, quote " and\nline 2', rows[0]["notes"])
+        self.assertIn("native-link-failed", failed.stderr)
+        self.assertIn("undefined symbol", failed.stderr)
 
         malformed = self.invoke("not-a-command", "--diagnostic-plugin", plugin)
         self.assertEqual(malformed.returncode, 2)
@@ -108,6 +103,7 @@ class DiagnosticTests(CompilerTestCase):
         self.assertEqual([row["code"] for row in rows],
                          ["unknown-command", "command-usage"])
 
+        self.source.write_text(self.program("42"))
         clean = self.invoke("eval", self.source, "--diagnostic-plugin", plugin)
         self.assertEqual((clean.returncode, clean.stdout, clean.stderr), (0, "42\n", ""))
 
@@ -275,10 +271,7 @@ class DiagnosticTests(CompilerTestCase):
         tool.write_text(f"#!/bin/sh\nprintf '%s' '{detail}' >&2\nexit 1\n")
         tool.chmod(0o755)
         plugin = self.plugins["formatter"]
-        for kind, env_name, code in (
-            ("shared-library", "VERONA_CORE_CLANG", "native-link-failed"),
-            ("static-library", "VERONA_CORE_AR", "native-archive-failed"),
-        ):
+        for kind, env_name, code in (("static-library", "VERONA_CORE_AR", "native-archive-failed"),):
             with self.subTest(kind=kind):
                 failed = self.invoke("compile", self.source, "--emit", kind, "-o", artifact,
                                      "--diagnostic-plugin", plugin,

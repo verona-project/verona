@@ -3,10 +3,14 @@ VERONA_SEED = @VERONA_SEED@
 VERONA = $(abs_top_builddir)/build/compiler/verona
 VERONA_FORMATTER = $(abs_top_builddir)/build/formatter/verona-formatter
 VERONA_PROJECT = $(abs_top_builddir)/build/project/verona-project
+VERONA_LLD_ARCHIVE = $(abs_top_builddir)/build/lld/libverona-lld.a
 
-PYTHON = @PYTHON@
+PYTHON ?= python3
 LLVM_CONFIG = @LLVM_CONFIG@
 VERONA_LLVM_LIBDIR = @LLVM_LIBDIR@
+VERONA_LLVM_INCLUDEDIR = @LLVM_INCLUDEDIR@
+VERONA_LLD_INCLUDE_DIR = @LLD_INCLUDE_DIR@
+VERONA_LLD_LIBDIR = @LLD_LIBDIR@
 VERONA_CORE_CLANG = @VERONA_CORE_CLANG@
 VERONA_CORE_AR = @VERONA_CORE_AR@
 VERONA_LINKER = @VERONA_LINKER@
@@ -19,19 +23,26 @@ CSV_DIAGNOSTIC_PLUGIN_INSTALLED = $(abs_top_builddir)/build/install/lib/libveron
 
 # Preserve any caller-supplied paths while ensuring the configured LLVM shared
 # library is found by both the compiler and executables produced during tests.
-LIBRARY_PATH := $(VERONA_LLVM_LIBDIR)$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
+LIBRARY_PATH := $(abs_top_builddir)/build/lld:$(VERONA_LLD_LIBDIR):$(VERONA_LLVM_LIBDIR)$(if $(LIBRARY_PATH),:$(LIBRARY_PATH))
 LD_LIBRARY_PATH := $(VERONA_LLVM_LIBDIR)$(if $(LD_LIBRARY_PATH),:$(LD_LIBRARY_PATH))
 DYLD_LIBRARY_PATH := $(VERONA_LLVM_LIBDIR)$(if $(DYLD_LIBRARY_PATH),:$(DYLD_LIBRARY_PATH))
-export LLVM_CONFIG VERONA_CORE_CLANG VERONA_CORE_AR VERONA_LINKER VERONA_AR
+LLD_LIBDIR = $(VERONA_LLD_LIBDIR)
+VERONA_LLD_LIBRARY_PATH = $(abs_top_builddir)/build/lld
+VERONA_LLVM_LIBRARY_PATH = $(VERONA_LLVM_LIBDIR)
+export LLVM_CONFIG LLD_LIBDIR VERONA_LLD_LIBRARY_PATH VERONA_LLVM_LIBRARY_PATH VERONA_CORE_CLANG VERONA_CORE_AR VERONA_LINKER VERONA_AR
 export LIBRARY_PATH LD_LIBRARY_PATH DYLD_LIBRARY_PATH
 
 verona_srcdir = $(shell cd $(top_srcdir) && pwd -P)
+if STATIC_LLVM
+llvm_linker = $(verona_srcdir)/scripts/link-static-llvm.sh
+llvm_link_env = VERONA_LLVM_CLANG="$(VERONA_CORE_CLANG)" VERONA_CORE_CLANG="$(llvm_linker)" VERONA_LINKER="$(llvm_linker)"
+endif
 verona_sources = $(shell find $(verona_srcdir)/src $(verona_srcdir)/projects/base/src $(verona_srcdir)/projects/foundation/src $(verona_srcdir)/projects/libc/src $(verona_srcdir)/projects/llvm/src -type f -name '*.vrn' -print)
 compiler_test_sources = $(shell find $(verona_srcdir)/tests $(verona_srcdir)/projects/testing/src -type f \( -name '*.vrn' -o -name '*.py' -o -name '*.json' \) -print)
 
 EXTRA_DIST = \
 	AGENTS.md flake.nix flake.lock license readme.md settings.mk verona.build \
-	docs assets src tests projects
+	docs assets scripts src tests projects
 
 .PHONY: help build formatter project compiler-tests check test test-python test-verona csv-diagnostic-plugin install-csv-diagnostic-plugin
 
@@ -46,9 +57,14 @@ all-local: build
 
 build: $(VERONA) $(VERONA_FORMATTER) $(VERONA_PROJECT)
 
-$(VERONA): $(verona_srcdir)/verona.build $(verona_sources)
+$(VERONA_LLD_ARCHIVE): $(verona_srcdir)/src/lld-bridge.cpp
 	@$(MKDIR_P) $(@D)
-	cd $(verona_srcdir) && $(VERONA_SEED) build verona $(@D)
+	$(CXX) -std=c++17 -I$(VERONA_LLD_INCLUDE_DIR) -I$(VERONA_LLVM_INCLUDEDIR) -c $< -o $(@D)/lld-bridge.o
+	$(VERONA_CORE_AR) rcs $@ $(@D)/lld-bridge.o
+
+$(VERONA): Makefile $(llvm_linker) $(VERONA_LLD_ARCHIVE) $(verona_srcdir)/verona.build $(verona_sources)
+	@$(MKDIR_P) $(@D)
+	cd $(verona_srcdir) && $(llvm_link_env) $(VERONA_SEED) build verona $(@D)
 
 $(VERONA_FORMATTER): $(VERONA) $(verona_srcdir)/verona.build $(verona_sources)
 	@$(MKDIR_P) $(@D)
@@ -63,7 +79,7 @@ project: $(VERONA_PROJECT)
 
 compiler-tests: $(VERONA) $(verona_srcdir)/verona.build $(verona_sources) $(compiler_test_sources)
 	@$(MKDIR_P) $(abs_top_builddir)/build/compiler-tests
-	cd $(verona_srcdir) && $(VERONA) build compiler-tests $(abs_top_builddir)/build/compiler-tests
+	cd $(verona_srcdir) && $(llvm_link_env) $(VERONA) build compiler-tests $(abs_top_builddir)/build/compiler-tests
 
 test-python: $(VERONA) $(VERONA_PROJECT) install-csv-diagnostic-plugin
 	cd $(verona_srcdir) && VERONA_REFERENCE=$(VERONA_SEED) $(PYTHON) tests/test_core.py $(VERONA)

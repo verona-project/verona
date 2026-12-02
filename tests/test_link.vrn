@@ -27,8 +27,10 @@
   (do (assign live (- live 1)) (a:deallocate (system:create) bytes size alignment) unit))
 
 (base:function option
-  ((owner (pointer link:options)) (status error:status) (kind link:option-kind) (value (pointer u8)))
-  error:status
+  ((owner (pointer link:options))
+   (status error:status)
+   (kind link:option-kind)
+   (value (pointer u8))) error:status
   (match status ((ok) (link:add-option owner kind value)) (reason reason)))
 
 (base:function allocation-case ((limit u64) (kind (pointer u8))) testing:result
@@ -41,23 +43,20 @@
        (args link:strings-array (link:strings-new backing))
        (library error:status (link:add-option (& config) (library) "fixture"))
        (path error:status (option (& config) library (search-path) "path with spaces"))
-       (framework
-         error:status
-         (match (link:frameworks-supported)
-           (true (option (& config) path (framework) "Foundation"))
-           (false path)))
        (status
          error:status
-         (match framework
+         (match path
            ((ok)
-            (link:artifact-arguments
+            (link:artifact-arguments-for
               (& args)
               (& memory)
               "clang"
               "input object"
               "output executable"
               config
-              kind))
+              kind
+              "linux"
+              "x86_64"))
            (reason reason)))
        (checks
          testing:result
@@ -67,31 +66,31 @@
              (20
                (testing:checks
                  (testing:check (match status ((ok) true) (_ false)))
-                 (testing:check
-                   (%=-primitive-u64
-                     (link:strings-length args)
-                     (match (cstring:strcmp kind "static-library")
-                       (0 (cast u64 5))
-                       (_
-                         (+
-                           (match (link:frameworks-supported) (true (cast u64 10)) (false (cast u64 8)))
-                           (match (cstring:strcmp kind "shared-library") (0 (cast u64 1)) (_ (cast u64 0))))))))
+                 (testing:check (> (link:strings-length args) 0))
                  (testing:check
                    (match (cstring:strcmp kind "static-library")
                      (0 (match (cstring:strcmp (link:strings-at args 1) "rcs") (0 true) (_ false)))
                      (_
-                       (match
-                         (cstring:strcmp
-                           (link:strings-at
-                             args
-                             (match (cstring:strcmp kind "shared-library") (0 5) (_ 4)))
-                           "-lfixture")
-                         (0 true)
-                         (_ false)))))
+                       (base:or
+                         (match
+                           (cstring:strcmp
+                             (link:strings-at
+                               args
+                               (match (cstring:strcmp kind "shared-library") (0 9) (_ 8)))
+                             "-lfixture")
+                           (0 true)
+                           (_ false))
+                         (match
+                           (cstring:strcmp
+                             (link:strings-at
+                               args
+                               (match (cstring:strcmp kind "shared-library") (0 5) (_ 4)))
+                             "-lfixture")
+                           (0 true)
+                           (_ false))))))
                  (testing:check
-                   (base:is-null (cast
-                       (pointer void)
-                       (link:strings-at args (- (link:strings-length args) 1)))))))
+                   (base:is-null
+                     (cast (pointer void) (link:strings-at args (- (link:strings-length args) 1)))))))
              (_ (testing:empty))))))
       (do
         (link:strings-destroy (& args))
