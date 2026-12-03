@@ -3182,6 +3182,8 @@
       (base:cond
         ((base:or (m:is c head "&") (m:is c head "address-of"))
          (address-expression c id args env all))
+        ((m:is c head "%pointer-address")
+         (address-expression c id args env all))
         ((base:or
            (m:is c head "deref")
            (m:is c head "dereference")

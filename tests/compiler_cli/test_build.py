@@ -29,6 +29,131 @@ class BuildTests(CompilerTestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("cannot create output directory", result.stderr)
 
+    def test_install_executable_uses_environment_paths_and_destdir(self):
+        (self.root / "main.vrn").write_text('(%function main () i32 42)')
+        result = self.build_project('(executable app (root main))', output="build output")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        stage = self.root / "stage"
+        environment = dict(
+            os.environ,
+            VERONA_BUILD_DIR=str(self.root / "build output"),
+            VERONA_BINARY_DIR="/usr/local/bin",
+            DESTDIR=str(stage),
+        )
+        installed = stage / "usr/local/bin/app"
+        result = subprocess.run([str(self.compiler), "install", "app"], cwd=self.root,
+                                capture_output=True, text=True, timeout=30, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f"0755 {installed}\n")
+        self.assertEqual(subprocess.run([str(installed)], timeout=10).returncode, 42)
+        for arguments in (("--no-report", "app"), ("app", "--no-report"), ("--no-report", "--", "app")):
+            quiet = subprocess.run([str(self.compiler), "install", *arguments], cwd=self.root,
+                                   capture_output=True, text=True, timeout=30, env=environment)
+            self.assertEqual(quiet.returncode, 0, quiet.stderr)
+            self.assertEqual(quiet.stdout, "")
+
+    def test_install_library_kinds_and_downstream_package(self):
+        (self.root / "api.vrn").write_text(
+            '(%function answer () i64 42)(native-export answer "package_answer")')
+        (self.root / "main.vrn").write_text(
+            '(%import answer)(%function main () i64 (answer:answer))')
+        manifest = '''(static-library answer (root api) (version "1.2.0"))
+(shared-library shared-answer (root api) (version "2.0.0"))
+(executable app (root main) (module-path ".") (library answer (version "1.2.0") (link static)))
+'''
+        environment = dict(
+            os.environ,
+            VERONA_SOURCE_DIR=str(self.root / "package sources"),
+            VERONA_LIBRARY_DIR=str(self.root / "package artifacts"),
+            VERONA_INCLUDE_DIR=str(self.root / "package headers"),
+        )
+        package_source = self.root / "package sources" / "answer-1.2.0" / "src"
+        package_source.mkdir(parents=True)
+        (package_source / "answer.vrn").write_text(
+            '(%export answer)(%external-function answer "package_answer" () i64)')
+        (self.root / "package artifacts").mkdir()
+        (self.root / "package artifacts" / "answer-1.2.0").mkdir()
+        (self.root / "package artifacts" / "shared-answer-2.0.0").mkdir()
+        for target, kind, version, filename in (
+            ("answer", "static-library", "1.2.0", "libanswer.a"),
+            ("shared-answer", "shared-library", "2.0.0",
+             "libshared-answer.dylib" if sys.platform == "darwin" else "libshared-answer.so"),
+        ):
+            with self.subTest(target=target):
+                result = self.build_project(manifest, target, "build output", env=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((self.root / "build output" / f"{filename.rsplit('.', 1)[0]}.h").exists())
+                install_environment = dict(environment, VERONA_BUILD_DIR=str(self.root / "build output"))
+                result = subprocess.run([str(self.compiler), "install", target], cwd=self.root,
+                                        capture_output=True, text=True, timeout=30, env=install_environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                package_directory = self.root / "package artifacts" / f"{target}-{version}"
+                self.assertTrue((package_directory / filename).exists())
+                header = self.root / "package headers" / f"{filename.rsplit('.', 1)[0]}.h"
+                self.assertTrue(header.exists())
+                self.assertEqual(
+                    result.stdout,
+                    f"0644 {package_directory / filename}\n0644 {header}\n",
+                )
+                self.assertEqual((package_directory / filename).stat().st_mode & 0o777, 0o644)
+                self.assertEqual(header.stat().st_mode & 0o777, 0o644)
+
+        result = self.build_project(manifest, "app", "client output", env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([str(self.root / "client output/app")], timeout=10).returncode, 42)
+
+    def test_install_requires_build_directory_and_target(self):
+        result = subprocess.run([str(self.compiler), "install", "missing"], cwd=self.root,
+                                capture_output=True, text=True, timeout=10, env=dict(os.environ))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("VERONA_BUILD_DIR", result.stderr)
+
+    def test_install_validates_destination_environment(self):
+        (self.root / "main.vrn").write_text('(%function main () i32 42)')
+        manifest = '(executable app (root main))'
+        result = self.build_project(manifest, output="build output")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        valid = dict(
+            os.environ,
+            VERONA_BUILD_DIR=str(self.root / "build output"),
+            VERONA_BINARY_DIR=str(self.root / "installed binaries"),
+        )
+        invalid = (
+            ({"VERONA_BUILD_DIR": "relative"}, "VERONA_BUILD_DIR"),
+            ({"VERONA_BINARY_DIR": "relative"}, "VERONA_BINARY_DIR"),
+            ({"DESTDIR": "relative"}, "DESTDIR"),
+        )
+        for updates, message in invalid:
+            with self.subTest(variable=message):
+                environment = dict(valid, **updates)
+                result = subprocess.run([str(self.compiler), "install", "app"], cwd=self.root,
+                                        capture_output=True, text=True, timeout=10, env=environment)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+        result = subprocess.run([str(self.compiler), "install", "unknown"], cwd=self.root,
+                                capture_output=True, text=True, timeout=10, env=valid)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unknown build target", result.stderr)
+
+        (self.root / "api.vrn").write_text(
+            '(%function api () i64 42)(native-export api "installed_api")')
+        result = self.build_project('(static-library api (root api))', "api", "library build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        library_environment = dict(
+            os.environ,
+            VERONA_BUILD_DIR=str(self.root / "library build"),
+            VERONA_LIBRARY_DIR=str(self.root / "installed libraries"),
+            VERONA_INCLUDE_DIR=str(self.root / "installed headers"),
+        )
+        for variable in ("VERONA_LIBRARY_DIR", "VERONA_INCLUDE_DIR"):
+            with self.subTest(variable=variable):
+                environment = dict(library_environment)
+                del environment[variable]
+                result = subprocess.run([str(self.compiler), "install", "api"], cwd=self.root,
+                                        capture_output=True, text=True, timeout=10, env=environment)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(variable, result.stderr)
+
     def test_manifest_paths_features_and_imports(self):
         first = self.root / "first source"
         second = self.root / "second source"

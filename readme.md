@@ -230,6 +230,31 @@ Build the target from the directory containing the manifest:
 verona build hello build
 ```
 
+Install a previously built target with `verona install [--no-report] TARGET`.
+The command reads the same manifest and uses environment paths for the build
+output and install destinations. It prints each installed file’s mode and path
+by default; `--no-report` suppresses those lines. The flag may appear before or
+after the target:
+
+```sh
+VERONA_BUILD_DIR="$PWD/build" \
+VERONA_BINARY_DIR=/usr/local/bin \
+DESTDIR="$PWD/package-root" \
+verona install hello
+```
+
+Executables use mode `0755`; native libraries and generated headers use
+`0644`.
+
+`VERONA_BUILD_DIR` must be absolute. `VERONA_BINARY_DIR` receives executables,
+`VERONA_LIBRARY_DIR` receives native libraries under `NAME[-VERSION]/`, and
+`VERONA_INCLUDE_DIR` receives their generated headers. Set `DESTDIR` to an
+absolute staging root to prepend it to every destination; leave it unset for
+direct installation. Verona library source trees are managed separately under
+`VERONA_SOURCE_DIR/NAME[-VERSION]/src` and are not copied by install. See the
+[command-line reference](docs/command-line.org) for the full environment
+contract.
+
 ## Project management
 
 The repository also builds `verona-project`, a native tool for creating a

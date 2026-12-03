@@ -1,7 +1,7 @@
 """Compiler command-line options, entry points, and usage errors."""
 
 import os
-import shlex
+import shutil
 import subprocess
 import sys
 
@@ -86,7 +86,7 @@ class CliTests(CompilerTestCase):
             self.assertIn("compile FILE", top.stdout)
             self.assertEqual(top.stderr, "")
         for command in ("read", "check", "eval", "emit-llvm", "optimization-report",
-                        "compile", "compile-report", "build"):
+                        "compile", "compile-report", "build", "install"):
             for flag in ("--help", "-h", "help"):
                 help_result = subprocess.run([str(self.compiler), command, flag],
                                              capture_output=True, text=True, timeout=10)
@@ -210,10 +210,10 @@ class CliTests(CompilerTestCase):
         built = subprocess.run(["clang", "-std=c11", "-O2", "-c", str(fixture), "-o", str(obj)],
                                capture_output=True, text=True, timeout=30)
         self.assertEqual(built.returncode, 0, built.stderr)
-        linker = self.root / "argument linker"
-        linker.write_text(f"#!/bin/sh\nexec clang \"$@\" {shlex.quote(str(obj))}\n")
-        linker.chmod(0o755)
-        environment = dict(os.environ, VERONA_CORE_CLANG=str(linker))
+        archive = self.root / "libargument-fixture.a"
+        archived = subprocess.run([os.environ.get("VERONA_AR", shutil.which("llvm-ar") or "ar"),
+                                   "rcs", str(archive), str(obj)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(archived.returncode, 0, archived.stderr)
         source = """
 (%external-function verify "fixture_arguments" (i32 (pointer (pointer u8))) i32)
 (%function main ((argc i32) (argv (pointer (pointer u8)))) exit-code
@@ -221,7 +221,8 @@ class CliTests(CompilerTestCase):
 """
         for level in ("-O0", "-O2"):
             binary = self.root / "argument vector executable"
-            compiled = self.run_core("compile", source, "-o", binary, level, env=environment)
+            compiled = self.run_core("compile", source, "-o", binary, level,
+                                     "-L", self.root, "-l", "argument-fixture")
             self.assertEqual(compiled.returncode, 0, compiled.stderr)
             native = subprocess.run([str(binary), "space value", "", "omega"],
                                     capture_output=True, text=True, timeout=10)
@@ -263,6 +264,5 @@ class CliTests(CompilerTestCase):
         self.assertIn("module not found", result.stderr)
         environment = dict(os.environ, VERONA_CORE_CLANG="/nonexistent/compiler")
         result = self.run_core("compile", self.program("0"), "-o", self.root / "out", env=environment)
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("native compilation failed", result.stderr)
-        self.assertFalse((self.root / "out").exists())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / "out").exists())

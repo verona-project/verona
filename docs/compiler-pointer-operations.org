@@ -21,6 +21,7 @@ operand and also supports aggregates.
 
 | Form | Operand types | Result |
 |------+---------------+--------|
+| =%pointer-address= | addressable place of type =T= | =(pointer T)= |
 | =%pointer-offset-primitive-T= | =(pointer T)=, =i64= | =(pointer T)= |
 | =%pointer-dereference= | =(pointer T)= | =T= |
 | =%pointer-index= | =(pointer T)=, =i64= | =T= |
@@ -33,6 +34,13 @@ An offset advances by =sizeof(T)= bytes per element and accepts negative
 counts. The count type =i64= is provisional pending a target-sized signed
 offset type. Indexing applies an element offset then loads the value.
 Offset, dereference, and indexing require a complete, sized pointee.
+
+Address-taking is written in expanded core as =%pointer-address=. Its operand
+is checked as a place and is not first loaded as a value. Dereferencing is
+written as =%pointer-dereference= and also produces a place, so it can be read,
+written with =store= or =assign=, and addressed again. Base exposes the
+ordinary surface spellings =&= and =deref=; =address-of= and =dereference=
+remain compatibility aliases at the surface layer.
 
 Offsetting a typed null pointer is permitted. The caller is responsible for
 producing a valid address before loading or storing. The native operations

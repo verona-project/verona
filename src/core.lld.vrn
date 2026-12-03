@@ -1,0 +1,5 @@
+(import base)
+
+(base:external-function link "verona_lld_link" ((pointer u8) (pointer (pointer u8))) i32)
+
+(export link)

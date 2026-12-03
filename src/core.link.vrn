@@ -7,6 +7,8 @@
 (import error)
 (import core.format :as format)
 (import libc.string :as cstring)
+(import libc.process :as process)
+(import libc.filesystem :as fs)
 
 ; Arrays own their pointer storage and borrow their NUL-terminated strings.
 (array:define strings (pointer u8))
@@ -64,6 +66,33 @@
           (field v package-names)
           (field v package-kinds)))
       status)))
+
+(base:function add-native-library
+  ((owner (pointer options))
+   (memory (pointer arena:arena))
+   (mode (pointer u8))
+   (value (pointer u8))) error:status
+  (let ((v options (deref owner)) (entry data:data (data:empty (arena:allocator memory))))
+    (do
+      (format:append (& entry) mode)
+      (format:append (& entry) ":")
+      (format:append (& entry) value)
+      (m:storage (data:append (& entry) 0))
+      (let ((status error:status (strings-append (& (field v libraries)) (data:bytes entry))))
+        (do
+          (match status
+            ((ok)
+             (store
+               (deref owner)
+               (options
+                 (field v libraries)
+                 (field v paths)
+                 (field v frameworks)
+                 (field v package-directories)
+                 (field v package-names)
+                 (field v package-kinds))))
+            (_ unit))
+          status)))))
 
 ; Package entries are parallel, append-only arrays.  This preserves manifest
 ; and CLI package declaration order while keeping native linker inputs distinct.
@@ -133,33 +162,109 @@
            (append-pairs args second flag items (+ index 1))))))
     (reason reason)))
 
+(base:function archive-path
+  ((memory (pointer arena:arena)) (directory (pointer u8)) (name (pointer u8))) (pointer u8)
+  (let ((path data:data (data:empty (arena:allocator memory))))
+    (do
+      (format:append (& path) directory)
+      (match (== (deref (pointer-offset directory (- (cstring:strlen directory) 1))) 47)
+        (true unit)
+        (false (format:append (& path) "/")))
+      (format:append (& path) "lib")
+      (format:append (& path) name)
+      (format:append (& path) ".a")
+      (m:storage (data:append (& path) 0))
+      (data:bytes path))))
+
+(base:function find-static-archive
+  ((memory (pointer arena:arena)) (paths strings-array) (index u64) (name (pointer u8)))
+  (pointer u8)
+  (match (== index (strings-length paths))
+    (true nil)
+    (false
+      (let ((path (pointer u8) (archive-path memory (strings-at paths index) name)))
+        (match (== (fs:access path 0) 0)
+          (true path)
+          (false (find-static-archive memory paths (+ index 1) name)))))))
+
 (base:function append-libraries
   ((args (pointer strings-array))
    (memory (pointer arena:arena))
    (status error:status)
    (items strings-array)
+   (paths strings-array)
+   (platform (pointer u8))
    (index u64)) error:status
   (match status
     ((ok)
      (match (== index (strings-length items))
        (true (error:success))
        (false
-         (let ((name (pointer u8) (strings-at items index)) (length u64 (cstring:strlen name)))
-           (match (allocator:checked-add-size length 3)
+         (let
+           ((entry (pointer u8) (strings-at items index))
+            (is-static bool (== (cstring:strncmp entry "static:" 7) 0))
+            (is-dynamic bool (== (cstring:strncmp entry "dynamic:" 8) 0))
+            (name
+              (pointer u8)
+              (match is-static
+                (true (pointer-offset entry 7))
+                (false (match is-dynamic (true (pointer-offset entry 8)) (false entry)))))
+            (resolved
+              (pointer u8)
+              (match
+                (base:and
+                  is-static
+                  (base:and
+                    (match (cstring:strcmp platform "darwin") (0 true) (_ false))
+                    (base:is-null (cast (pointer void) (cstring:strchr name 47)))))
+                (true (find-static-archive memory paths 0 name))
+                (false nil)))
+            (explicit-path
+              bool
+              (base:or
+                (base:not (base:is-null (cast (pointer void) resolved)))
+                (base:not (base:is-null (cast (pointer void) (cstring:strchr name 47))))))
+            (actual-name
+              (pointer u8)
+              (match (base:is-null (cast (pointer void) resolved)) (true name) (false resolved)))
+            (tagged bool (base:or is-static is-dynamic))
+            (exact
+              bool
+              (base:and
+                (base:not explicit-path)
+                (base:and tagged (match (cstring:strcmp platform "darwin") (0 false) (_ true)))))
+            (prefix
+              (pointer u8)
+              (match explicit-path (true "") (false (match exact (true "-l:lib") (false "-l")))))
+            (suffix
+              (pointer u8)
+              (match exact (false "") (true (match is-static (true ".a") (false ".so")))))
+            (length u64 (cstring:strlen actual-name))
+            (prefix-length u64 (cstring:strlen prefix))
+            (suffix-length u64 (cstring:strlen suffix)))
+           (match (allocator:checked-add-size (+ length prefix-length) (+ suffix-length 1))
              ((tuple false _) (error:too-large))
              ((tuple valid size)
               (let ((text data:data (data:empty (arena:allocator memory))))
                 (match (data:resize (& text) size)
                   ((ok)
                    (do
-                     (store (deref (data:bytes text)) 45)
-                     (store (deref (pointer-offset (data:bytes text) 1)) 108)
-                     (allocator:copy-bytes (pointer-offset (data:bytes text) 2) name (+ length 1))
+                     (allocator:copy-bytes (data:bytes text) prefix prefix-length)
+                     (allocator:copy-bytes
+                       (pointer-offset (data:bytes text) prefix-length)
+                       actual-name
+                       length)
+                     (allocator:copy-bytes
+                       (pointer-offset (data:bytes text) (+ prefix-length length))
+                       suffix
+                       (+ suffix-length 1))
                      (append-libraries
                        args
                        memory
                        (strings-append args (data:bytes text))
                        items
+                       paths
+                       platform
                        (+ index 1))))
                   (reason reason)))))))))
     (reason reason)))
@@ -203,14 +308,16 @@
                    (append-packages args memory linked directories names kinds platform (+ index 1)))
                  (_
                    (do
-                     (format:append (& runtime) "-Wl,-rpath,")
-                     (format:append (& runtime) directory)
+                     (format:append (& runtime) "-rpath")
                      (m:storage (data:append (& runtime) 0))
                      (append-packages
                        args
                        memory
                        (match linked
-                         ((ok) (strings-append args (data:bytes runtime)))
+                         ((ok)
+                          (match (strings-append args (data:bytes runtime))
+                            ((ok) (strings-append args directory))
+                            (reason reason)))
                          (reason reason))
                        directories
                        names
@@ -219,8 +326,81 @@
                        (+ index 1)))))))))))
     (reason reason)))
 
-; Build the reference driver's grouped argv: object, paths, libraries, frameworks,
-; output. Generated -l strings belong to MEMORY, which must outlive fork/exec/wait.
+(base:function append-target-arguments
+  ((args (pointer strings-array))
+   (status error:status)
+   (platform (pointer u8))
+   (architecture (pointer u8))) error:status
+  (match status
+    ((ok)
+     (match (cstring:strcmp platform "darwin")
+       (0
+         (let
+           ((arch
+              (pointer u8)
+              (match (cstring:strcmp architecture "aarch64") (0 "arm64") (_ "x86_64")))
+            (sdk (pointer u8) (process:getenv "SDKROOT"))
+            (a error:status (strings-append args "-arch"))
+            (b error:status (append-value args a arch))
+            (c error:status (append-value args b "-platform_version"))
+            (d error:status (append-value args c "macos"))
+            (minimum (pointer u8) (match (cstring:strcmp arch "arm64") (0 "11.0") (_ "10.13")))
+            (e error:status (append-value args d minimum))
+            (f error:status (append-value args e minimum))
+            (g
+              error:status
+              (match (base:is-null (cast (pointer void) sdk))
+                (true f)
+                (false (append-value args (append-value args f "-syslibroot") sdk))))
+            (h error:status (append-value args g "-lSystem")))
+           h))
+       (_
+         (let
+           ((emulation
+              (pointer u8)
+              (match (cstring:strcmp architecture "aarch64") (0 "aarch64linux") (_ "elf_x86_64")))
+            (loader
+              (pointer u8)
+              (match (cstring:strcmp architecture "aarch64")
+                (0 "/lib/ld-linux-aarch64.so.1")
+                (_ "/lib64/ld-linux-x86-64.so.2")))
+            (a error:status (strings-append args "-m"))
+            (b error:status (append-value args a emulation))
+            (c error:status (append-value args b "-dynamic-linker"))
+            (d error:status (append-value args c loader)))
+           (append-value args d "-lc")))))
+    (reason reason)))
+
+(base:function append-embedded-library-path ((args (pointer strings-array)) (status error:status))
+  error:status
+  (match status
+    ((ok)
+     (let ((path (pointer u8) (process:getenv "VERONA_LLD_LIBRARY_PATH")))
+       (match (base:is-null (cast (pointer void) path))
+         (true (error:success))
+         (false
+           (let
+             ((flag error:status (strings-append args "-L"))
+              (value error:status (append-value args flag path)))
+             value)))))
+    (reason reason)))
+
+(base:function append-configured-llvm-library-path
+  ((args (pointer strings-array)) (status error:status)) error:status
+  (match status
+    ((ok)
+     (let ((path (pointer u8) (process:getenv "VERONA_LLVM_LIBRARY_PATH")))
+       (match (base:is-null (cast (pointer void) path))
+         (true (error:success))
+         (false
+           (let
+             ((flag error:status (strings-append args "-L"))
+              (value error:status (append-value args flag path)))
+             value)))))
+    (reason reason)))
+
+; Build LLD's grouped argv: object, paths, libraries, frameworks, target settings,
+; and output. Generated strings belong to MEMORY through the LLD call.
 ; Partial arrays remain destroyable on every failure. The final entry is null.
 (base:function build-arguments-for
   ((args (pointer strings-array))
@@ -229,7 +409,8 @@
    (input (pointer u8))
    (output (pointer u8))
    (config options)
-   (platform (pointer u8))) error:status
+   (platform (pointer u8))
+   (architecture (pointer u8))) error:status
   (match
     (base:and
       (> (strings-length (field config frameworks)) 0)
@@ -239,8 +420,19 @@
       (let
         ((start error:status (strings-append args tool))
          (object error:status (append-value args start input))
-         (paths error:status (append-pairs args object "-L" (field config paths) 0))
-         (libraries error:status (append-libraries args memory paths (field config libraries) 0))
+         (embedded-path error:status (append-embedded-library-path args object))
+         (llvm-path error:status (append-configured-llvm-library-path args embedded-path))
+         (paths error:status (append-pairs args llvm-path "-L" (field config paths) 0))
+         (libraries
+           error:status
+           (append-libraries
+             args
+             memory
+             paths
+             (field config libraries)
+             (field config paths)
+             platform
+             0))
          (packages
            error:status
            (append-packages
@@ -255,18 +447,18 @@
          (frameworks
            error:status
            (append-pairs args packages "-framework" (field config frameworks) 0))
-         (flag error:status (append-value args frameworks "-o"))
+         (target error:status (append-target-arguments args frameworks platform architecture))
+         (flag error:status (append-value args target "-o"))
          (result error:status (append-value args flag output)))
         (append-value args result nil)))))
 
 #+darwin (base:function shared-flag () (pointer u8)
-           "-dynamiclib")
+           "-dylib")
 
 #-darwin (base:function shared-flag () (pointer u8)
            "-shared")
 
-; Artifact policy stays in the driver. Static archives ignore native link
-; options, matching the reference driver. The argv vector always ends in null.
+; Static archives ignore native link options. The argv vector always ends in null.
 (base:function artifact-arguments-for
   ((args (pointer strings-array))
    (memory (pointer arena:arena))
@@ -275,7 +467,8 @@
    (output (pointer u8))
    (config options)
    (kind (pointer u8))
-   (platform (pointer u8))) error:status
+   (platform (pointer u8))
+   (architecture (pointer u8))) error:status
   (match (cstring:strcmp kind "static-library")
     (0
       (let
@@ -290,7 +483,7 @@
           (let
             ((status
                error:status
-               (build-arguments-for args memory tool input output config platform)))
+               (build-arguments-for args memory tool input output config platform architecture)))
             (match status
               ((ok)
                ; Keep TOOL as argv[0], then the platform flag, before the object.
@@ -301,11 +494,11 @@
                       (shift-arguments (deref args) count)
                       (store
                         (deref (pointer-offset (tuple-get (deref args) 0) 1))
-                        (match (cstring:strcmp platform "darwin") (0 "-dynamiclib") (_ "-shared")))
+                        (match (cstring:strcmp platform "darwin") (0 "-dylib") (_ "-shared")))
                       (error:success)))
                    (reason reason))))
               (reason reason))))
-        (_ (build-arguments-for args memory tool input output config platform))))))
+        (_ (build-arguments-for args memory tool input output config platform architecture))))))
 
 (base:function shift-arguments ((args strings-array) (index u64)) unit
   (match (> index 1)
@@ -318,6 +511,12 @@
 (base:function native-platform () (pointer u8)
   (match (frameworks-supported) (true "darwin") (false "linux")))
 
+#+x86_64 (base:function native-architecture () (pointer u8)
+           "x86_64")
+
+#-x86_64 (base:function native-architecture () (pointer u8)
+           "aarch64")
+
 (base:function build-arguments
   ((args (pointer strings-array))
    (memory (pointer arena:arena))
@@ -325,7 +524,7 @@
    (input (pointer u8))
    (output (pointer u8))
    (config options)) error:status
-  (build-arguments-for args memory tool input output config (native-platform)))
+  (build-arguments-for args memory tool input output config (native-platform) (native-architecture)))
 
 (base:function artifact-arguments
   ((args (pointer strings-array))
@@ -335,7 +534,16 @@
    (output (pointer u8))
    (config options)
    (kind (pointer u8))) error:status
-  (artifact-arguments-for args memory tool input output config kind (native-platform)))
+  (artifact-arguments-for
+    args
+    memory
+    tool
+    input
+    output
+    config
+    kind
+    (native-platform)
+    (native-architecture)))
 
 (export
   artifact-arguments-for
@@ -345,6 +553,7 @@
   options-new
   options-destroy
   add-option
+  add-native-library
   add-package
   frameworks-supported
   strings-array

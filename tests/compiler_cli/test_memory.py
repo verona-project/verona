@@ -1,6 +1,7 @@
 """Globals, addressable storage, arrays, pointers, and type aliases."""
 
 import os
+import shutil
 import subprocess
 import sys
 
@@ -404,11 +405,10 @@ class MemoryTests(CompilerTestCase):
                           "*flag = true; *byte = 42; *value = 1.5; }\n")
         obj = self.root / "global storage.o"
         subprocess.run(["clang", "-c", str(source), "-o", str(obj)], check=True, capture_output=True)
-        # A wrapper supplies the extra C object without changing the compiler CLI.
-        wrapper = self.root / "link globals"
-        wrapper.write_text(f"#!{sys.executable}\nimport os,sys\n"
-                           f"os.execvp('clang', ['clang', *sys.argv[1:], {str(obj)!r}])\n")
-        wrapper.chmod(0o755)
+        archive = self.root / "libglobals.a"
+        archived = subprocess.run([os.environ.get("VERONA_AR", shutil.which("llvm-ar") or "ar"),
+                                   "rcs", str(archive), str(obj)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(archived.returncode, 0, archived.stderr)
         program = """
 (%variable flag bool false)
 (%variable byte u8 0)
@@ -420,7 +420,7 @@ class MemoryTests(CompilerTestCase):
 """
         binary = self.root / "C global executable"
         result = self.run_core("compile-report", program, "-o", binary,
-                               env=dict(os.environ, VERONA_CORE_CLANG=str(wrapper)))
+                               "-L", self.root, "-l", "globals")
         self.assertEqual(result.returncode, 0, result.stderr)
         executed = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
         self.assertEqual(executed.returncode, 0, executed.stderr)
@@ -659,7 +659,10 @@ class MemoryTests(CompilerTestCase):
                 self.agrees(offset + self.program(f"(match {condition} (true 42) (false 0))"), 42)
 
     def test_pointer_dereference_loads_pointee(self):
-        self.agrees(self.program("(let ((value i64 42)) (%pointer-dereference (& value)))"), 42)
+        self.agrees(self.program("(let ((value i64 42)) (%pointer-dereference (%pointer-address value)))"), 42)
+
+    def test_pointer_address_primitive_takes_original_place(self):
+        self.agrees(self.program("(let ((value i64 40)) (do (store (%pointer-dereference (%pointer-address value)) 42) value))"), 42)
 
     def test_pointer_dereference_rejects_null_access(self):
         evaluated = self.run_core("eval", self.program("(%pointer-dereference (cast (pointer i64) nil))"))

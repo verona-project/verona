@@ -8,6 +8,7 @@
   (library libc (link static))
   (library llvm (link static))
   (native-library "LLVM" (link dynamic))
+  (native-library "verona-lld" (link static))
   (optimize 2))
 
 (executable
