@@ -1,0 +1,12 @@
+(%function loop ((n i64) (sum i64)) i64
+  (match (%=-primitive-i64 n 0)
+    (true sum)
+    (false
+      (loop
+        (%--primitive-i64 n 1)
+        (%+-primitive-i64 sum n)))))
+
+(%function run () i64
+  (loop 20000000 0))
+
+(native-export run "verona_run")
