@@ -7,6 +7,8 @@ leaves final executable and shared-library linking to the platform linker.
 
 See [LLVM-BASELINE.md](LLVM-BASELINE.md) for the current LLVM use inventory,
 regression coverage map, and initial performance and object-size measurements.
+See [TARGET-ABI.md](TARGET-ABI.md) for the initial target triple, data layout,
+object format, and C ABI contract.
 
 The work is tracked by Verona issue [#24](https://github.com/verona-project/verona/issues/24)
 and is developed on the `issue-24-native-backend` branch. The implementation
