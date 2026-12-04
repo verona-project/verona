@@ -76,17 +76,18 @@ AS_CASE([$enable_static_llvm],
   [AC_MSG_ERROR([--enable-static-llvm expects yes or no])])
 AM_CONDITIONAL([STATIC_LLVM], [test "x$enable_static_llvm" = xyes])
 
-dnl These settings are consumed by the self-hosted driver's native linker.
-dnl Keep the historical public names as fallbacks for existing callers.
+dnl The archiver is used only at build time to bundle the LLVM bridge object;
+dnl compiler runtime archives use LLVM's embedded ArchiveWriter API.
+dnl Keep the historical public names as fallbacks for existing build scripts.
 AC_ARG_VAR([VERONA_CORE_CLANG], [C compiler used by Verona for native linking])
-AC_ARG_VAR([VERONA_CORE_AR], [archiver used by Verona for static libraries])
+AC_ARG_VAR([VERONA_CORE_AR], [build-time archiver used to bundle the Verona LLVM bridge])
 AC_ARG_VAR([VERONA_LINKER], [fallback C compiler used by Verona for native linking])
-AC_ARG_VAR([VERONA_AR], [fallback archiver used by Verona for static libraries])
+AC_ARG_VAR([VERONA_AR], [fallback build-time archiver used to bundle the Verona LLVM bridge])
 AC_ARG_WITH([linker],
   [AS_HELP_STRING([--with-linker=PATH], [C compiler used for native linking])],
   [VERONA_CORE_CLANG=$withval])
 AC_ARG_WITH([archiver],
-  [AS_HELP_STRING([--with-archiver=PATH], [archiver used for static libraries])],
+  [AS_HELP_STRING([--with-archiver=PATH], [build-time archiver used to bundle the LLVM bridge])],
   [VERONA_CORE_AR=$withval])
 AS_IF([test -z "$VERONA_CORE_CLANG"], [VERONA_CORE_CLANG=$VERONA_LINKER])
 AS_IF([test -z "$VERONA_CORE_AR"], [VERONA_CORE_AR=$VERONA_AR])
@@ -95,7 +96,7 @@ AS_IF([test -z "$VERONA_CORE_AR"], [AC_PATH_PROG([VERONA_CORE_AR], [llvm-ar])])
 AS_IF([test -z "$VERONA_CORE_CLANG"],
   [AC_MSG_ERROR([clang is required; run nix develop or pass --with-linker=PATH])])
 AS_IF([test -z "$VERONA_CORE_AR"],
-  [AC_MSG_ERROR([llvm-ar is required; run nix develop or pass --with-archiver=PATH])])
+  [AC_MSG_ERROR([llvm-ar is required at build time to bundle the LLVM bridge; run nix develop or pass --with-archiver=PATH])])
 AS_IF([test ! -x "$VERONA_CORE_CLANG"],
   [AC_MSG_ERROR([VERONA_CORE_CLANG must name an executable clang; found $VERONA_CORE_CLANG])])
 AS_IF([test ! -x "$VERONA_CORE_AR"],

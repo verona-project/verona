@@ -519,19 +519,36 @@ int main(void) {{
             self.assertEqual(result.returncode, 2)
             self.assertIn("usage:", result.stderr)
 
-    def test_artifact_tool_failure_cleanup(self):
+    def test_embedded_archive_ignores_archiver_overrides(self):
         source = '(%function value () i32 42)(native-export value)'
-        log = self.root / "args.json"
-        wrapper = self.root / "failing tool"
-        wrapper.write_text(f"#!{sys.executable}\nimport json,pathlib,sys\npathlib.Path({str(log)!r}).write_text(json.dumps(sys.argv[1:]))\nsys.exit(1)\n")
-        wrapper.chmod(0o755)
         artifact = self.root / "output.library"
+        empty_path = self.root / "empty path"
+        empty_path.mkdir()
         result = self.run_core("compile", source, "--emit", "static-library", "-o", artifact,
-                               env=dict(os.environ, VERONA_CORE_AR=str(wrapper)))
+                               env=dict(os.environ, VERONA_CORE_AR="/unavailable/ar",
+                                        VERONA_AR="/also/unavailable/ar", PATH=str(empty_path)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(artifact.exists())
+        self.assertTrue(artifact.with_suffix(".h").exists())
+        symbols = subprocess.run([shutil.which("llvm-nm") or "nm", str(artifact)],
+                                 capture_output=True, text=True, timeout=10)
+        self.assertEqual(symbols.returncode, 0, symbols.stderr)
+        self.assertIn("value", symbols.stdout)
+
+        client = self.root / "archive-client.c"
+        client.write_text(f'#include "{artifact.with_suffix(".h").name}"\nint main(void) {{ return value()==42 ? 0 : 1; }}\n')
+        binary = self.root / "archive-client"
+        linked = subprocess.run(["clang", str(client), str(artifact), "-o", str(binary)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(linked.returncode, 0, linked.stderr)
+        self.assertEqual(subprocess.run([str(binary)], timeout=10).returncode, 0)
+
+    def test_embedded_archive_failure_cleanup(self):
+        source = '(%function value () i32 42)(native-export value)'
+        artifact = self.root / "missing directory" / "output.a"
+        result = self.run_core("compile", source, "--emit", "static-library", "-o", artifact)
         self.assertEqual(result.returncode, 2, result.stderr)
-        args = json.loads(log.read_text())
-        self.assertEqual(args[:2], ["rcs", str(artifact)])
-        self.assertFalse(Path(args[2]).exists())
+        self.assertIn("cannot create temporary output", result.stderr)
         self.assertFalse(artifact.exists())
         self.assertFalse(artifact.with_suffix(".h").exists())
 

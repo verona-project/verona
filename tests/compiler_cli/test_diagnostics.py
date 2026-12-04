@@ -265,22 +265,17 @@ class DiagnosticTests(CompilerTestCase):
 
     def test_diagnostic_formatter_native_and_llvm_output(self):
         self.source.write_text("(%function value () i32 42)(native-export value)")
-        tool = self.root / "failing-tool"
-        artifact = self.root / "artifact"
-        detail = "native detail line 1\nnative detail line 2"
-        tool.write_text(f"#!/bin/sh\nprintf '%s' '{detail}' >&2\nexit 1\n")
-        tool.chmod(0o755)
+        artifact = self.root / "missing directory" / "artifact"
         plugin = self.plugins["formatter"]
-        for kind, env_name, code in (("static-library", "VERONA_CORE_AR", "native-archive-failed"),):
+        for kind, code in (("static-library", "native-archive-failed"),):
             with self.subTest(kind=kind):
                 failed = self.invoke("compile", self.source, "--emit", kind, "-o", artifact,
-                                     "--diagnostic-plugin", plugin,
-                                     env=dict(os.environ, **{env_name: str(tool)}))
+                                     "--diagnostic-plugin", plugin)
                 self.assert_diagnostic_failure(failed, code)
-                self.assertEqual(failed.stderr.count(detail), 1, failed.stderr)
-                self.assertIn(f"\nT|{detail}\n", failed.stderr)
+                self.assertIn("cannot create temporary output", failed.stderr)
                 self.assertFalse(artifact.exists())
 
+        artifact = self.root / "artifact"
         self.source.write_text(self.program("0"))
         warned = self.invoke("compile", self.source, "--emit", "object", "-o", artifact,
                              "--features", "+verona-unknown-feature", "--diagnostic-plugin", plugin)

@@ -458,7 +458,8 @@
 #-darwin (base:function shared-flag () (pointer u8)
            "-shared")
 
-; Static archives ignore native link options. The argv vector always ends in null.
+; Static archives are written by the embedded LLVM archive writer, so this
+; function builds arguments only for linker-driven artifacts.
 (base:function artifact-arguments-for
   ((args (pointer strings-array))
    (memory (pointer arena:arena))
@@ -470,13 +471,7 @@
    (platform (pointer u8))
    (architecture (pointer u8))) error:status
   (match (cstring:strcmp kind "static-library")
-    (0
-      (let
-        ((a error:status (strings-append args tool))
-         (b error:status (append-value args a "rcs"))
-         (c error:status (append-value args b output))
-         (d error:status (append-value args c input)))
-        (append-value args d nil)))
+    (0 (error:success))
     (_
       (match (cstring:strcmp kind "shared-library")
         (0

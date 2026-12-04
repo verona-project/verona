@@ -57,6 +57,8 @@ all-local: build
 
 build: $(VERONA) $(VERONA_FORMATTER) $(VERONA_PROJECT)
 
+# Build-time archiving bundles the bridge object; compiler runtime archive
+# creation uses LLVM's ArchiveWriter API inside this bridge.
 $(VERONA_LLD_ARCHIVE): $(verona_srcdir)/src/lld-bridge.cpp
 	@$(MKDIR_P) $(@D)
 	$(CXX) -std=c++17 -I$(VERONA_LLD_INCLUDE_DIR) -I$(VERONA_LLVM_INCLUDEDIR) -c $< -o $(@D)/lld-bridge.o

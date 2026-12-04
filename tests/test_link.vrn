@@ -66,10 +66,13 @@
              (20
                (testing:checks
                  (testing:check (match status ((ok) true) (_ false)))
-                 (testing:check (> (link:strings-length args) 0))
                  (testing:check
                    (match (cstring:strcmp kind "static-library")
-                     (0 (match (cstring:strcmp (link:strings-at args 1) "rcs") (0 true) (_ false)))
+                     (0 (== (link:strings-length args) 0))
+                     (_ (> (link:strings-length args) 0))))
+                 (testing:check
+                   (match (cstring:strcmp kind "static-library")
+                     (0 true)
                      (_
                        (base:or
                          (match
@@ -89,8 +92,13 @@
                            (0 true)
                            (_ false))))))
                  (testing:check
-                   (base:is-null
-                     (cast (pointer void) (link:strings-at args (- (link:strings-length args) 1)))))))
+                   (match (cstring:strcmp kind "static-library")
+                     (0 true)
+                     (_
+                       (base:is-null
+                         (cast
+                           (pointer void)
+                           (link:strings-at args (- (link:strings-length args) 1)))))))))
              (_ (testing:empty))))))
       (do
         (link:strings-destroy (& args))

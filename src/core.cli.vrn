@@ -149,8 +149,18 @@
             (data:destroy (& stderr-data))
             result))))))
 
-; Archive with the configured ar. Native executable and shared-library links
-; call the embedded LLD driver with the same owned argv representation.
+; Static archives use LLVM's embedded archive writer. Native executable and
+; shared-library links call the embedded LLD driver.
+(base:function archive-artifact ((input (pointer u8)) (output (pointer u8)) (platform (pointer u8)))
+  bool
+  (let
+    ((status
+       i32
+       (lld:write-archive output input (match (equal platform "darwin") (true 1) (false 0)))))
+    (match status
+      (0 true)
+      (_ (do (m:diagnostic "error" "native-archive-failed" "cannot write static archive") false)))))
+
 (base:function native-tool
   ((c m:context)
    (input (pointer u8))
@@ -158,66 +168,56 @@
    (config link:options)
    (kind (pointer u8))
    (platform (pointer u8))) bool
-  (let
-    ((configured (pointer u8) (process:getenv "VERONA_CORE_AR"))
-     (fallback (pointer u8) (process:getenv "VERONA_AR"))
-     (tool
-       (pointer u8)
-       (match (base:is-null (cast (pointer void) configured))
-         (true (match (base:is-null (cast (pointer void) fallback)) (true "ar") (false fallback)))
-         (false configured)))
-     (memory arena:arena (arena:create (system:create) 4096))
-     (args link:strings-array (link:strings-new (system:create)))
-     (status
-       error:status
-       (link:artifact-arguments-for
-         (& args)
-         (& memory)
-         tool
-         input
-         output
-         config
-         kind
-         platform
-         (config:target-architecture c)))
-     (result
-       bool
-       (match status
-         ((ok)
-          (match (equal kind "static-library")
-            (true
-              (run-tool tool (tuple-get args 0) "native-archive-failed" "native archiving failed"))
-            (false
-              (let
-                ((driver
-                   (pointer u8)
-                   (match (equal platform "darwin") (true "ld64.lld") (false "ld.lld")))
-                 (arguments link:strings-array (deref (& args)))
-                 (status
-                   i32
-                   (lld:link
-                     driver
-                     (cast
-                       (pointer (pointer u8))
-                       (cast (pointer void) (pointer-offset (tuple-get arguments 0) 1)))))
-                 (success bool (== status 0)))
-                (match success
-                  (true true)
-                  (false
-                    (do
-                      (m:diagnostic
-                        "error"
-                        "native-link-failed"
-                        "native compilation failed during linking")
-                      false)))))))
-         (_
-           (do
-             (m:diagnostic
-               "error"
-               "native-tool-arguments-failed"
-               "cannot assemble native tool arguments")
-             false)))))
-    (do (link:strings-destroy (& args)) (arena:destroy (& memory)) result)))
+  (match (equal kind "static-library")
+    (true (archive-artifact input output platform))
+    (false
+      (let
+        ((tool (pointer u8) (match (equal platform "darwin") (true "ld64.lld") (false "ld.lld")))
+         (memory arena:arena (arena:create (system:create) 4096))
+         (args link:strings-array (link:strings-new (system:create)))
+         (status
+           error:status
+           (link:artifact-arguments-for
+             (& args)
+             (& memory)
+             tool
+             input
+             output
+             config
+             kind
+             platform
+             (config:target-architecture c))))
+        (let
+          ((result
+             bool
+             (match status
+               ((ok)
+                (let
+                  ((arguments link:strings-array (deref (& args)))
+                   (link-status
+                     i32
+                     (lld:link
+                       tool
+                       (cast
+                         (pointer (pointer u8))
+                         (cast (pointer void) (pointer-offset (tuple-get arguments 0) 1))))))
+                  (match (== link-status 0)
+                    (true true)
+                    (false
+                      (do
+                        (m:diagnostic
+                          "error"
+                          "native-link-failed"
+                          "native compilation failed during linking")
+                        false)))))
+               (_
+                 (do
+                   (m:diagnostic
+                     "error"
+                     "native-tool-arguments-failed"
+                     "cannot assemble native tool arguments")
+                   false)))))
+          (do (link:strings-destroy (& args)) (arena:destroy (& memory)) result))))))
 
 ; Darwin executables retain a debug map rather than copying DWARF from their
 ; object files. Materialize that map while the private object still exists, so
