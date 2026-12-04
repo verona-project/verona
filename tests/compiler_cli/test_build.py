@@ -59,8 +59,17 @@ class BuildTests(CompilerTestCase):
 (shared-library dynamic (root api) (optimize 2))
 (executable app (root main) (library-path "native output") (library "archive"))
 """
+        empty_path = self.root / "empty path"
+        empty_path.mkdir()
+        unavailable_archiver = dict(
+            os.environ,
+            VERONA_CORE_AR="/unavailable/ar",
+            VERONA_AR="/also/unavailable/ar",
+            PATH=str(empty_path),
+        )
         for name, extension in (("archive", "a"), ("dynamic", "dylib" if sys.platform == "darwin" else "so")):
-            result = self.build_project(manifest, name, "native output")
+            environment = unavailable_archiver if name == "archive" else None
+            result = self.build_project(manifest, name, "native output", env=environment)
             self.assertEqual(result.returncode, 0, result.stderr)
             artifact = self.root / f"native output/lib{name}.{extension}"
             self.assertEqual(Path(result.stdout.strip()), artifact)

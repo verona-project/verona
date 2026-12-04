@@ -2,4 +2,6 @@
 
 (base:external-function link "verona_lld_link" ((pointer u8) (pointer (pointer u8))) i32)
 
-(export link)
+(base:external-function write-archive "verona_write_archive" ((pointer u8) (pointer u8) i32) i32)
+
+(export link write-archive)
