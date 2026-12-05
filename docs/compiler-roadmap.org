@@ -22,6 +22,7 @@ remain in their current locations and are outside the immediate cleanup work.
 * Sources of truth
 
 - [[file:../README.md][Compiler commands, syntax, representations, ownership, and limits]].
+- [[file:backend-ir.org][Backend IR and code-generation boundary]].
 - =tests/compiler_contracts.json= for language, ABI, and CLI dispositions.
 - =tests/compile_time_parity.json= for the compile-time helper API.
 - [[file:compiler-boolean-operations.org][Boolean operation contracts]].

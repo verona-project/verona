@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Verona backend IR and code-generation boundary</title>
+<style>
+:root { color-scheme: light dark; font: 16px/1.65 system-ui, sans-serif; }
+body { max-width: 54rem; margin: 3rem auto; padding: 0 1.25rem; }
+h1, h2, h3 { line-height: 1.25; margin-top: 2em; } h1 { margin-top: 0; font-size: 2rem; }
+p, li { max-width: 78ch; } pre { overflow-x: auto; padding: 1rem; border-radius: .5rem; background: color-mix(in srgb, CanvasText 7%, Canvas); line-height: 1.45; }
+pre code { white-space: pre; } code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .92em; } a { color: LinkText; }
+</style></head><body><h1>Verona backend IR and code-generation boundary</h1>
+<h2>Status</h2>
+<p>This document defines the compiler-facing representation and code-generation boundary for Verona. The current compiler lowers the checked program directly to LLVM in <code>src/core.emit.vrn</code>. Verona IR gives that lowering a stable, language-level contract so the code generator can be replaced. The strategic goal is to remove LLVM as a Verona compiler dependency and use the Verona IR with a Verona-owned backend that generates machine code directly. Emitting C for a system compiler is not the target architecture. The IR contract does not expose LLVM handles, types, builders, or ownership rules.</p>
+<p>The boundary has two sides:</p>
+<ul>
+<li>The frontend owns source loading, macro expansion, name and generic
+ resolution, type checking, source locations, and lowering a fully checked
+ program into backend IR.
+</li>
+<li>The backend implementation owns backend IR construction and verification,
+ target-specific legalization and ABI lowering, machine code generation, and
+ object-file emission. The current implementation uses LLVM; a Verona-owned
+ implementation can take over this boundary and allow LLVM to be removed
+ from the compiler. That implementation generates target machine code and
+ relocatable objects directly; it does not translate Verona programs to C for
+ another compiler to finish.
+</li>
+</ul>
+<p>The driver owns target selection, artifact naming, linking, headers, native tool invocation, and cleanup. It passes target and emission options through the backend API but does not manipulate backend instructions or target-library handles.</p>
+<h2>IR module contract</h2>
+<p>A backend IR module is an in-memory, typed representation owned by a backend context. The S-expression examples below are readable notation for that representation, not a required serialized format. A textual dump may be added for inspection when useful, but parsing or serializing the IR is outside this contract; dump syntax is not a stable interchange interface.</p>
+<p>A module contains an ordered set of type declarations, globals, function declarations, and function definitions. Each item has a stable symbol identity within that module; its source spelling and linkage name are separate fields. Names are byte strings with explicit lengths. A symbol may be local, exported, or imported. Exported and imported symbols have an explicit calling convention and linkage. Duplicate definitions, unresolved required imports, invalid symbol references, and invalid control flow are verification errors.</p>
+<p>Types are immutable, context-owned handles with structural equality for structural types and nominal identity for declared product and sum types. The initial type set is:</p>
+<ul>
+<li><code>unit</code>, <code>bool</code>, signed and unsigned integers of supported widths, and <code>f32</code>
+ and <code>f64</code>;
+</li>
+<li>pointers with an address-space number and an explicit pointee type, including
+ an opaque pointee where the source type is opaque;
+</li>
+<li>fixed-size arrays;
+</li>
+<li>tuples and named product types;
+</li>
+<li>tagged sum types; and
+</li>
+<li>function types, including calling convention and variadic status.
+</li>
+</ul>
+<p>The IR keeps Verona value types separate from target layout. The backend answers size, alignment, and field-offset queries for a selected target and performs target ABI classification at the boundary to imported/exported native functions. A frontend must not encode LLVM layout decisions in the IR.</p>
+<p>Integer operations specify width and signedness. Arithmetic operations carry explicit overflow behavior; Verona wrapping arithmetic is represented as wrapping arithmetic. Division and remainder carry the source-language signed or unsigned interpretation and have defined failure behavior for zero divisors and signed minimum divided by negative one. Floating operations state their precision and comparison predicate. Conversions state whether they extend, truncate, reinterpret, or convert numerically. The backend must not infer source semantics from an LLVM opcode selected by a caller.</p>
+<p>The initial value and instruction set must cover the checked compiler and runtime: constants; integer and floating arithmetic, comparison, conversion, and bit operations; tuple and product construction and field extraction; tagged sum construction, tag tests, and payload extraction; stack allocation; typed loads and stores; pointer offset and pointer/integer conversion; direct and indirect calls; function addresses; global addresses; and terminators. Atomic operations, vector operations, exceptions, and coroutines are outside this initial contract and must be rejected if requested by a frontend.</p>
+<h2>Functions and control flow</h2>
+<p>A function declaration records its symbol, function type, linkage, calling convention, and optional source identity. A definition adds parameters, named basic blocks, and block instructions. SSA values are module-context-owned and cannot be used before their definition. Blocks end in exactly one terminator: unconditional branch, conditional branch, switch, or return. A function with no reachable return may terminate in an explicit unreachable instruction. Phi-like block parameters (or an equivalent backend-owned representation) are required for values selected by control-flow joins.</p>
+<p>The core API provides builders for arithmetic and conversions, aggregate operations, memory operations, calls, globals, and control flow. Builders return either a value handle or a structured error; they do not silently coerce types. Verification checks operand types, dominance, terminators, successor ownership, return shape, and call signatures before code generation.</p>
+<p>Evaluation order is fixed by the IR instruction sequence. The frontend emits side-effecting argument expressions in Verona's left-to-right order before a call. Conditional branches preserve lazy branch evaluation. Backend optimizations may transform the graph only while preserving these semantics, observable memory effects, traps, and calls with unknown effects.</p>
+<h2>Globals, calls, and runtime interaction</h2>
+<p>A global records its symbol, value type, mutability, linkage, alignment constraint, and initializer. Initializers in the initial contract are constants or zero initialization. Runtime initialization is represented by an ordinary function called by the driver or program entry wrapper, not by an implicit backend extension.</p>
+<p>Calls name either a function symbol or an SSA function value, carry a complete function signature, and identify the calling convention. Verona-to-Verona calls use Verona ABI lowering. Imported and exported C calls use the declared C ABI; aggregate argument and return classification is a backend responsibility for the selected target. Function addresses use the same ABI as the function they identify. The frontend creates adapters when Verona and C signatures differ. Native libraries and linker flags are driver inputs, not IR globals.</p>
+<p>The runtime is ordinary IR plus declared imported functions and globals. A runtime helper call has an ordinary symbol and signature and retains its source location at the call site. The backend must not invent an implicit runtime operation based on a source spelling.</p>
+<h2>Source locations and diagnostics</h2>
+<p>Every source-derived declaration and instruction may carry a location: canonical source path, one-based line and byte column, and zero-based half-open byte range <code>[start, end)</code>. A location may be absent for generated instructions. Generated instructions should inherit the most specific originating source location available; synthesized helpers may additionally carry an origin note. File identity and source bytes are borrowed from the compilation session and remain valid through verification and emission.</p>
+<p>Backend diagnostics are structured records with severity, stable code, message, optional primary location, ordered related notes, and optional detail bytes. Codes are stable API values, not backend library error names. A diagnostic callback receives each record synchronously; message, notes, and source views are borrowed only for the callback duration. The backend must report an error before returning failure and must not print directly to stdout or stderr. Driver diagnostics such as a failed linker invocation remain driver-owned.</p>
+<p>At minimum, distinguish invalid IR, unsupported operation, target configuration, verification, and object-emission failures. When an operation is unsupported, report the operation and its source location. Do not silently lower it to a no-op, approximate semantics, or abort the process. If there is no source location, include the relevant symbol or generated operation in the message.</p>
+<p>When debug output is enabled, the backend maps source locations, function identity, lexical scopes, and local variable values or addresses into the target's debug format. Debug metadata is optional and must not change program semantics. Missing locations are omitted instead of fabricated. The same source-coordinate convention is used for diagnostics and debug information.</p>
+<h2>Object-emission API</h2>
+<p>The API is handle-based and target-neutral. An implementation supplies an opaque backend context and operations equivalent to:</p>
+<pre><code>context = backend_create(diagnostic_callback, callback_context)
+module = module_create(context, module_name, source_catalog)
+target = target_create(context, triple, cpu, features, optimization_level)
+verify(module)
+emit_object(module, target, output_path, debug_options)
+module_destroy(module)
+target_destroy(target)
+backend_destroy(context)</code></pre>
+<p>This is illustrative API shape, not a required C ABI or spelling. Public handles are opaque, tied to their creating context, and invalid after its destruction. Module and target destruction is safe after either success or failure. The backend owns temporary files it creates and removes them on failure; the final output path is replaced only after a complete object has been written. The caller owns the requested output path and all input strings for the duration of each call.</p>
+<p>Object emission produces one relocatable object for the requested target. Executables, static libraries, and shared libraries are composed by the driver's linker/archive layer from this object and the declared native inputs. An emission result reports success or failure and any diagnostics; it does not return a backend-library object handle. A backend implementation may expose text IR or optimization reports through separate optional inspection APIs, without making those formats part of the stable IR contract.</p>
+<h2>Representative IR</h2>
+<p>The notation below is schematic and emphasizes contract operations rather than parser syntax or a required textual serialization.</p>
+<pre><code>(module hello
+  (function @main
+    (type () i64)
+    (linkage export)
+    (block entry
+      (let %a (i64 20))
+      (let %b (i64 22))
+      (let %sum (add.wrap i64 %a %b))
+      (return %sum)))</code></pre>
+<p>A lazy conditional is explicit control flow with a join value:</p>
+<pre><code>(function @choose
+  (type (bool i64 i64) i64)
+  (block entry
+    (params (%condition bool) (%yes_value i64) (%no_value i64))
+    (branch-if %condition
+      (jump yes)
+      (jump no)))
+  (block yes
+    (jump join %yes_value))
+  (block no
+    (jump join %no_value))
+  (block join
+    (params (%result i64))
+    (return %result)))</code></pre>
+<p>A mutable global and indirect call retain their declared types and source origins:</p>
+<pre><code>(module runtime-example
+  (global @counter i64
+    (mutable true)
+    (initializer zero))
+  (function @increment
+    (type () i64)
+    (block entry
+      (let %address (global-address @counter))
+      (let %old
+        (load i64 %address (at &quot;app.vrn&quot; 8 3)))
+      (let %next
+        (add.wrap i64 %old 1 (at &quot;app.vrn&quot; 9 3)))
+      (store i64 %address %next (at &quot;app.vrn&quot; 9 3))
+      (return %next)))
+  (function @invoke
+    (type ((function-type (i64) i64) i64) i64)
+    (block entry
+      (params (%callback (function-type (i64) i64)) (%value i64))
+      (let %result (call-indirect %callback %value))
+      (return %result))))</code></pre>
+<h2>Unsupported operations and compatibility</h2>
+<p>The frontend asks the backend for a capability set before lowering optional operations. A mandatory operation absent from the backend is an <code>unsupported-operation</code> diagnostic at the originating source location. A target that cannot represent a required type or ABI is a target diagnostic, not an unsupported-language-feature diagnostic. Optional optimizations may be skipped without error; required semantics may never be skipped.</p>
+<p>The stable contract is the Verona IR, its semantics, diagnostic codes and location rules, and object-emission lifecycle. Backend implementation details, optimization passes, textual dump syntax, and native object format are not stable across target/toolchain versions. Adding an instruction or type extends the contract; changing existing instruction semantics or diagnostic fields requires an explicit compatibility decision. The LLVM implementation is a transition path, not the long-term contract: the Verona IR is intended to support a Verona-owned backend and eventual removal of LLVM from the compiler.</p>
+</body></html>

@@ -13,6 +13,10 @@ Source forms are readable as data, making macros a natural part of the language.
 The compiler preserves source locations through analysis and native code
 generation so diagnostics can point back to the original program.
 
+The [backend IR and code-generation boundary](docs/backend-ir.org) documents the
+compiler-facing contract independently of LLVM, including operations, target
+types, diagnostics, source locations, and object emission.
+
 Verona targets AArch64 and x86-64 on Darwin and Linux.
 
 ## Minimal example
